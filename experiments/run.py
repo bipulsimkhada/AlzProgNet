@@ -1,144 +1,390 @@
-import multiprocessing
+import argparse
+import multiprocessing as mp
 import os
+import traceback
 
 import numpy as np
-import tensorflow as tf
 from sklearn.model_selection import StratifiedGroupKFold
 
 from dataset.dataset import create_dataset, createOutputLabels
-from experiments.constants import RANDOM_STATE, LOSS_SEARCH_STAGES, CONFIGS
-from experiments.cv import cross_validation, save_preprocessing_pipeline
+
+from experiments.configs.base import RANDOM_STATE
+from experiments.configs.dummy import DUMMY_CONFIGS
+from experiments.configs.traditional_ml import TRADITIONAL_ML_CONFIGS
+from experiments.configs.alzprognet import ALZPROGNET_CONFIGS
+from experiments.configs.evaluate import EVALUATION_CONFIG
+
 from experiments.test import evaluate_ensemble
 
 
-def main():
-    os.environ["KERAS_BACKEND"] = "tensorflow"
+# ---------------------------------------------------------------------
+# Process worker
+# ---------------------------------------------------------------------
 
-    devices = tf.config.list_physical_devices('GPU')
-    print("Num GPUs Available:", len(devices))
-    print(devices)
+def _run_experiment_worker(experiment_class, kwargs):
+    """
+    Worker function for multiprocessing.
 
-    for device in devices:
-        tf.config.experimental.set_memory_growth(device, True)
+    Must remain at module level for multiprocessing spawn compatibility.
+    """
+    try:
+        experiment = experiment_class(**kwargs)
+        experiment.run_cv()
+    except Exception:
+        traceback.print_exc()
+        raise
 
-    print("=" * 80)
-    print("CREATING DATASET")
-    print("=" * 80)
 
-    X, y, groups, metadata = create_dataset()
+# ---------------------------------------------------------------------
+# Experiment runner
+# ---------------------------------------------------------------------
 
-    target_tensors = createOutputLabels(y)
-    y_stable = y["stable"].to_numpy()
+class ExperimentRunner:
 
-    # -------------------------------------------------------------------------
-    # 80% train / 20% test
-    # -------------------------------------------------------------------------
-
-    print("\n" + "=" * 80)
-    print("CREATING TRAIN / TEST SPLIT")
-    print("=" * 80)
-
-    sgkf = StratifiedGroupKFold(
-        n_splits=10,
-        shuffle=True,
-        random_state=RANDOM_STATE,
+    EXPERIMENT_TYPES = (
+        "alzprognet",
+        "traditional_ml",
+        "dummy",
+        "evaluate",
+        "preprocessing",
     )
 
-    train_idx, test_idx = next(
-        sgkf.split(
-            X,
-            y_stable,
-            groups,
+    def __init__(
+        self,
+        experiment_type: str,
+        n_splits: int = 10,
+        random_state: int = RANDOM_STATE,
+    ):
+        self.experiment_type = experiment_type
+        self.n_splits = n_splits
+        self.random_state = random_state
+
+        self.X = None
+        self.y = None
+        self.y_stable = None
+        self.groups = None
+        self.metadata = None
+
+        self.target_tensors = None
+
+        self.train_idx = None
+        self.test_idx = None
+
+        self.X_train = None
+        self.y_train = None
+        self.y_stable_train = None
+        self.groups_train = None
+
+        self.X_test = None
+        self.y_test = None
+        self.y_stable_test = None
+        self.metadata_test = None
+
+    # -----------------------------------------------------------------
+    # Initialization
+    # -----------------------------------------------------------------
+
+    @staticmethod
+    def configure_environment():
+        # Set before importing TensorFlow/Keras.
+        os.environ["KERAS_BACKEND"] = "tensorflow"
+
+        import tensorflow as tf
+
+        devices = tf.config.list_physical_devices("GPU")
+
+        print(f"Num GPUs Available: {len(devices)}")
+        print(devices)
+
+        for device in devices:
+            tf.config.experimental.set_memory_growth(device, True)
+
+    def load_dataset(self):
+        print("\n" + "=" * 80)
+        print("CREATING DATASET")
+        print("=" * 80)
+
+        self.X, self.y, self.groups, self.metadata = create_dataset()
+
+        self.target_tensors = createOutputLabels(self.y)
+        self.y_stable = self.y["stable"].to_numpy()
+
+        print(f"Total samples: {len(self.X)}")
+        print(f"Feature count: {self.X.shape[1]}")
+
+    # -----------------------------------------------------------------
+    # Train / test split
+    # -----------------------------------------------------------------
+
+    def create_train_test_split(self):
+        print("\n" + "=" * 80)
+        print("CREATING TRAIN / TEST SPLIT")
+        print("=" * 80)
+
+        splitter = StratifiedGroupKFold(
+            n_splits=self.n_splits,
+            shuffle=True,
+            random_state=self.random_state,
         )
+
+        self.train_idx, self.test_idx = next(
+            splitter.split(
+                self.X,
+                self.y_stable,
+                self.groups,
+            )
+        )
+
+        self.X_train = self.X.iloc[self.train_idx]
+        self.y_train = self.target_tensors[self.train_idx]
+        self.y_stable_train = self.y_stable[self.train_idx]
+        self.groups_train = self.groups[self.train_idx]
+
+        self.X_test = self.X.iloc[self.test_idx]
+        self.y_test = self.target_tensors[self.test_idx]
+        self.y_stable_test = self.y_stable[self.test_idx]
+        self.metadata_test = self.metadata.iloc[self.test_idx]
+
+        print(f"Train samples: {len(self.train_idx)}")
+        print(f"Test samples:  {len(self.test_idx)}")
+
+    # -----------------------------------------------------------------
+    # Experiment configuration
+    # -----------------------------------------------------------------
+
+    def get_experiment_configs(self):
+        config_map = {
+            "alzprognet": ALZPROGNET_CONFIGS,
+            "traditional_ml": TRADITIONAL_ML_CONFIGS,
+            "dummy": DUMMY_CONFIGS,
+        }
+
+        if self.experiment_type not in config_map:
+            return []
+
+        return config_map[self.experiment_type]
+
+    def get_experiment_class(self):
+        """
+        Return the experiment implementation for the selected type.
+        Imports are lazy to avoid loading TensorFlow unnecessarily.
+        """
+        if self.experiment_type == "alzprognet":
+            from experiments.cv.alzprognet import (
+                AlzProgNetExperiment,
+            )
+            return AlzProgNetExperiment
+
+        if self.experiment_type == "traditional_ml":
+            from experiments.cv.traditional_ml import (
+                TraditionalMLExperiment,
+            )
+            return TraditionalMLExperiment
+
+        if self.experiment_type == "dummy":
+            from experiments.cv.dummy import (
+                DummyExperiment,
+            )
+            return DummyExperiment
+
+        raise ValueError(
+            f"No experiment class registered for "
+            f"'{self.experiment_type}'"
+        )
+
+    def build_experiment_kwargs(self, config):
+        """
+        Adapt each configuration to its experiment class.
+
+        Keep the shared dataset arguments consistent across experiments.
+        """
+        common = {
+            "X": self.X_train,
+            "y": self.y_train,
+            "y_stable": self.y_stable_train,
+            "groups": self.groups_train,
+            "n_splits": 10,
+            "random_state": self.random_state,
+        }
+
+        if self.experiment_type == "traditional_ml":
+            return {
+                **common,
+                "config": {
+                    "horizons": {
+                        "T0": 0,
+                        "T6": 1,
+                        "T12": 2,
+                        "T24": 3,
+                    }
+                },
+                "model_config": config,
+            }
+
+        # AlzProgNet and DummyExperiment receive their own
+        # model-specific configuration.
+        return {
+            **common,
+            "config": config,
+        }
+
+    # -----------------------------------------------------------------
+    # Run cross-validation experiments
+    # -----------------------------------------------------------------
+
+    def run_configurations(self):
+        configs = self.get_experiment_configs()
+        experiment_class = self.get_experiment_class()
+
+        if not configs:
+            raise ValueError(
+                f"No configurations found for "
+                f"'{self.experiment_type}'"
+            )
+
+        print("\n" + "=" * 80)
+        print(f"RUNNING {self.experiment_type.upper()} EXPERIMENTS")
+        print(f"Configurations: {len(configs)}")
+        print("=" * 80)
+
+        for i, config in enumerate(configs, start=1):
+            config_name = config["name"]
+
+            print("\n" + "-" * 80)
+            print(
+                f"Configuration {i}/{len(configs)}: "
+                f"{config_name}"
+            )
+            print("-" * 80)
+
+            kwargs = self.build_experiment_kwargs(config)
+
+            process = mp.Process(
+                target=_run_experiment_worker,
+                args=(experiment_class, kwargs),
+                name=f"{self.experiment_type}-{config_name}",
+            )
+
+            process.start()
+
+            print(
+                f"Started process PID={process.pid} "
+                f"for {config_name}"
+            )
+
+            # Run one configuration at a time.
+            process.join()
+
+            if process.exitcode != 0:
+                raise RuntimeError(
+                    f"Experiment '{config_name}' failed "
+                    f"with exit code {process.exitcode}"
+                )
+
+            print(
+                f"SUCCESS: {config_name} "
+                f"(PID={process.pid})"
+            )
+
+    # -----------------------------------------------------------------
+    # Evaluate trained ensemble
+    # -----------------------------------------------------------------
+
+    def run_evaluation(self):
+        print("\n" + "=" * 80)
+        print("EVALUATING ENSEMBLE")
+        print("=" * 80)
+
+        config = EVALUATION_CONFIG
+
+        evaluate_ensemble(
+            config["model_path"],
+            self.X_test,
+            self.y_test,
+            self.y_stable_test,
+            self.metadata_test,
+            config["modalities"],
+            config["name"],
+            config["preprocessing_path"],
+        )
+    # -----------------------------------------------------------------
+    # Main dispatcher
+    # -----------------------------------------------------------------
+
+    def run(self):
+        self.load_dataset()
+        self.create_train_test_split()
+
+        if self.experiment_type in {
+            "alzprognet",
+            "traditional_ml",
+            "dummy",
+        }:
+            self.run_configurations()
+
+        elif self.experiment_type == "evaluate":
+            self.run_evaluation()
+
+        else:
+            raise ValueError(
+                f"Unsupported experiment type: "
+                f"{self.experiment_type}"
+            )
+
+        print("\n" + "=" * 80)
+        print("EXPERIMENT COMPLETED")
+        print("=" * 80)
+
+
+# ---------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run machine learning experiments."
     )
 
-    X_train = X.iloc[train_idx]
-    y_stable_train = y_stable[train_idx]
-    y_train = target_tensors[train_idx]
-    groups_train = groups[train_idx]
-
-    X_test = X.iloc[test_idx]
-    y_test = target_tensors[test_idx]
-    y_stable_test = y_stable[test_idx]
-    metadata_test = metadata.iloc[test_idx]
-
-    print(f"Train samples: {len(train_idx)}")
-    print(f"Test samples:  {len(test_idx)}")
-
-    # for i, config in enumerate(CONFIGS, start=1):
-    #     config_name = config["name"]
-
-    #     print("\n" + "-" * 80)
-    #     print(
-    #         f"Configuration {i}/{len(CONFIGS)}: "
-    #         f"{config_name}"
-    #     )
-    #     print("-" * 80)
-
-    #     # multiprocessing.set_start_method("spawn", force=True)
-    #     process = multiprocessing.Process(
-    #         target=cross_validation,
-    #         args=(
-    #             X_train,
-    #             y_train,
-    #             y_stable_train,
-    #             groups_train,
-    #             config,
-    #         ),
-    #         name=f"loss-{config_name}",
-    #     )
-
-    #     process.start()
-
-    #     print(
-    #         f"Started process PID={process.pid} "
-    #         f"for {config_name}"
-    #     )
-
-    #     # Wait until this experiment completely finishes
-    #     # before starting the next one.
-    #     process.join()
-
-    #     if process.exitcode == 0:
-    #         print(
-    #             f"\nSUCCESS: {config_name} "
-    #             f"(PID={process.pid})"
-    #         )
-    #     else:
-    #         print(
-    #             f"\nFAILED: {config_name} "
-    #             f"(PID={process.pid}, "
-    #             f"exit code={process.exitcode})"
-    #         )
-
-    #         # Stop the entire loss search if one experiment fails.
-    #         raise RuntimeError(
-    #             f"Loss configuration '{config_name}' failed "
-    #             f"with exit code {process.exitcode}"
-    #         )
-
-    evaluate_ensemble(
-        "models/proposed_with_mean_standarization",
-        X_test, y_test, y_stable_test, metadata_test,
-        ("mri", "pet", "cog", "csf", "rf"),
-        "ensemble_proposed_with_mean_standarization",
-        "results/cv/mean_standarization_pipeline"
+    parser.add_argument(
+        "-t",
+        "--type",
+        dest="experiment_type",
+        required=True,
+        choices=ExperimentRunner.EXPERIMENT_TYPES,
+        help="Experiment type to run.",
     )
 
+    parser.add_argument(
+        "--n-splits",
+        type=int,
+        default=10,
+        help="Number of folds used for the train/test split.",
+    )
 
-    # save_preprocessing_pipeline(
-    #     X_train,
-    #     y_train,
-    #     y_stable_train,
-    #     groups_train,
-    #     imputer="mean",
-    #     scaling="standard"
-    # )
+    parser.add_argument(
+        "--random-state",
+        type=int,
+        default=RANDOM_STATE,
+        help="Random seed.",
+    )
+
+    args = parser.parse_args()
+
+    # Configure multiprocessing once, in the parent process.
+    mp.set_start_method("spawn", force=True)
+
+    runner = ExperimentRunner(
+        experiment_type=args.experiment_type,
+        n_splits=args.n_splits,
+        random_state=args.random_state,
+    )
+
+    # Only initialize TensorFlow for experiments that need it.
+    if args.experiment_type == "alzprognet":
+        runner.configure_environment()
+
+    runner.run()
 
 
 if __name__ == "__main__":
-    # Set the spawn context ONCE in the parent process before spawning children
-    import multiprocessing
-    multiprocessing.set_start_method("spawn", force=True)
-    
     main()

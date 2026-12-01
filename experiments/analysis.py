@@ -1,7 +1,6 @@
 from pathlib import Path
 import json
 import pandas as pd
-from experiments.constants import CONFIGS
 
 
 def get_results(path, config_names, prefix=None, detailed:bool=False):
