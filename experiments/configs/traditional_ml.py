@@ -1,9 +1,11 @@
+from experiments.configs.base import RANDOM_STATE
+
 COMMON_SEARCH_CONFIG = {
     "n_iter": 30,
     "scoring": "f1_macro",
     "n_splits": 5,
-    "random_state": 42,
-    "n_jobs": -1,
+    "random_state": RANDOM_STATE,
+    "n_jobs": 20,
     "refit": True,
 }
 

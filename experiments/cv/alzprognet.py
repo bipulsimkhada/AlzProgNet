@@ -153,6 +153,7 @@ class AlzProgNetExperiment(BaseCVExperiment):
         X_val,
         y_val,
         fold,
+        groups_train
     ):
 
         model_config = self.config["model"]
@@ -299,7 +300,7 @@ class AlzProgNetExperiment(BaseCVExperiment):
     # Prediction
     # ---------------------------------------------------------
 
-    def predict_fold(self, model, X_val, y_val):
+    def predict_fold(self, model, X_val, y_val, fold):
 
         X_val = split_modalities(
             X_val,

@@ -61,6 +61,7 @@ class DummyExperiment(BaseCVExperiment):
         X_val,
         y_val,
         fold,
+        groups_train,
     ):
 
         # No model training required.

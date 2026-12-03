@@ -1,5 +1,5 @@
 import numpy as np
-from experiments.constants import MODALITIES
+from experiments.configs.alzprognet import MODALITIES
 
 def compute_time_class_weights(y_train):
     labels = np.argmax(y_train, axis=-1)

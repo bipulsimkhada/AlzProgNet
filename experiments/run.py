@@ -30,6 +30,7 @@ def _run_experiment_worker(experiment_class, kwargs):
     try:
         experiment = experiment_class(**kwargs)
         experiment.run_cv()
+        print("worker: cv retured successfully")
     except Exception:
         traceback.print_exc()
         raise
@@ -46,7 +47,6 @@ class ExperimentRunner:
         "traditional_ml",
         "dummy",
         "evaluate",
-        "preprocessing",
     )
 
     def __init__(
