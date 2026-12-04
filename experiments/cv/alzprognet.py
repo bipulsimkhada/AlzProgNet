@@ -72,26 +72,38 @@ class AlzProgNetExperiment(BaseCVExperiment):
             pooling_hidden_dim=32,
 
             modality_dropout=0.1,
+            decoder_type=model_config.get("decoder_type", "progression"),
             progression_hidden_dims=(256, 128, 16),
 
             time_points=(0, 6, 12, 24),
 
-            temporal_levels=model_config["temporal_levels"],
+            temporal_levels=model_config.get(
+                "temporal_levels", (True, True, False)
+            ),
             time_dim=16,
             n_time_frequencies=4,
 
-            use_time=model_config["use_time"],
-            use_gate=model_config["use_gate"],
+            use_time=model_config.get("use_time", True),
+            use_gate=model_config.get("use_gate", True),
 
             use_residual=True,
-            use_interaction=model_config["use_interaction"],
+            use_interaction=model_config.get("use_interaction", True),
 
             initial_residual_scale=0.25,
             delta_dropout=0.05,
 
+            horizon_dropout_rate=model_config.get(
+                "horizon_dropout_rate", 0.0
+            ),
+            horizon_use_layer_norm=model_config.get(
+                "horizon_use_layer_norm", True
+            ),
+            share_output_head=model_config.get(
+                "share_output_head", True
+            ),
+
             output_dim=3,
         )
-
     # ---------------------------------------------------------
     # Loss
     # ---------------------------------------------------------

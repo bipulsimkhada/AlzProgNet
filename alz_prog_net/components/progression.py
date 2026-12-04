@@ -406,7 +406,7 @@ class DiseaseProgressionDecoder(keras.layers.Layer):
         self.use_interaction = use_interaction
 
         self.initial_residual_scale = float(initial_residual_scale)
-        self.v = float(delta_dropout)
+        self.delta_dropout = float(delta_dropout)
 
         if len(self.hidden_dims) == 0:
             raise ValueError("hidden_dims cannot be empty.")
@@ -626,6 +626,127 @@ class DiseaseProgressionDecoder(keras.layers.Layer):
 
         return config
 
+@keras.saving.register_keras_serializable(package="DiseaseProgression")
+class HorizonSpecificDecoder(keras.layers.Layer):
+    """
+    Horizon-specific ablation baseline matching DiseaseProgressionDecoder's
+    Pre-LayerNorm + SwiGLU representation blocks without temporal state recurrence
+    or explicit time embeddings.
+    """
+    def __init__(
+        self,
+        hidden_dims=(128, 64, 32),
+        time_points=(0, 6, 12, 24),
+        output_dim=3,
+        dropout_rate=0.0,
+        use_layer_norm=True,
+        share_output_head=True,
+        **kwargs
+    ):
+        super().__init__(**kwargs)
+
+        if len(hidden_dims) == 0:
+            raise ValueError("hidden_dims cannot be empty.")
+        if len(time_points) == 0:
+            raise ValueError("time_points cannot be empty.")
+        if time_points[0] != 0:
+            raise ValueError("first timepoint must be baseline 0.")
+        if not 0.0 <= dropout_rate < 1.0:
+            raise ValueError("dropout_rate must be in [0, 1).")
+
+        self.hidden_dims = tuple(hidden_dims)
+        self.time_points = tuple(time_points)
+        self.output_dim = output_dim
+        self.dropout_rate = float(dropout_rate)
+        self.use_layer_norm = use_layer_norm
+        self.share_output_head = share_output_head
+
+        # Independent Pre-Norm + SwiGLU stacks per time horizon
+        self.horizon_branches = []
+        for t in self.time_points:
+            branch_layers = []
+            for level, hidden_dim in enumerate(self.hidden_dims):
+                branch_layers.append(
+                    InitialReduction(
+                        output_dim=hidden_dim,
+                        use_layer_norm=self.use_layer_norm,
+                        name=f"horizon_t{t}_level_{level}_dim_{hidden_dim}"
+                    )
+                )
+                if self.dropout_rate > 0.0:
+                    branch_layers.append(
+                        layers.Dropout(
+                            self.dropout_rate,
+                            name=f"horizon_t{t}_dropout_{level}"
+                        )
+                    )
+            self.horizon_branches.append(branch_layers)
+
+        # Shared vs. per-horizon classification head
+        if self.share_output_head:
+            self.output_head = layers.Dense(
+                self.output_dim,
+                activation="softmax",
+                name="output_head"
+            )
+            self.output_heads = None
+        else:
+            self.output_head = None
+            self.output_heads = [
+                layers.Dense(
+                    self.output_dim,
+                    activation="softmax",
+                    name=f"output_head_t{t}"
+                )
+                for t in self.time_points
+            ]
+
+    def call(self, inputs, training=None, return_details=False):
+        z = inputs
+        predictions = []
+        # Match DiseaseProgressionDecoder shape: [level][time_index]
+        hidden_history = [[] for _ in self.hidden_dims]
+
+        for time_idx, branch_layers in enumerate(self.horizon_branches):
+            x = z
+            level_idx = 0
+
+            for layer in branch_layers:
+                if isinstance(layer, layers.Dropout):
+                    x = layer(x, training=training)
+                else:
+                    x = layer(x)
+                    hidden_history[level_idx].append(x)
+                    level_idx += 1
+
+            head = (
+                self.output_head
+                if self.share_output_head
+                else self.output_heads[time_idx]
+            )
+            predictions.append(head(x))
+
+        predictions = ops.stack(predictions, axis=1)
+
+        if not return_details:
+            return predictions
+
+        return {
+            "predictions": predictions,
+            "hidden_states": hidden_history,
+        }
+
+    def get_config(self):
+        config = super().get_config()
+        config.update({
+            "hidden_dims": self.hidden_dims,
+            "time_points": self.time_points,
+            "output_dim": self.output_dim,
+            "dropout_rate": self.dropout_rate,
+            "use_layer_norm": self.use_layer_norm,
+            "share_output_head": self.share_output_head,
+        })
+        return config
         
 
 
