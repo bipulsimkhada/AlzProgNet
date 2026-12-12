@@ -1,912 +1,453 @@
 import numpy as np
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
-
+import pandas as pd
 
 CLASS_NAMES = ["CN", "MCI", "AD"]
-
-TIME_NAMES = [
-    "current",
-    "6_month",
-    "12_month",
-    "24_month",
-]
+TIME_NAMES = ["current", "6_month", "12_month", "24_month"]
 
 
 def evaluate_model(
     y_true,
     y_pred,
+    metadata=None,
     class_names=None,
     time_names=None,
 ):
     """
-    Comprehensive evaluation for longitudinal classification.
+    Refined longitudinal classification & trajectory evaluation.
 
     Parameters
     ----------
-    y_true : array-like
-        Shape: (N, 4, 3)
+    y_true : array-like, shape (N, T, C)
         One-hot encoded true labels.
-
-    y_pred : array-like
-        Shape: (N, 4, 3)
+    y_pred : array-like, shape (N, T, C)
         Predicted class probabilities.
-
-    Returns
-    -------
-    dict
-
-    Evaluation includes:
-
-        - overall classification metrics
-        - per-timepoint metrics
-        - per-class metrics
-        - stable subjects
-        - converter subjects
-        - forward converters
-        - reverse converters
-        - mixed converters
-        - transition metrics
-        - exact longitudinal sequence accuracy
+    metadata : pd.DataFrame, optional
+        Metadata from create_dataset() containing missingness and inferred label columns.
     """
-
-    class_names = (
-        CLASS_NAMES
-        if class_names is None
-        else list(class_names)
-    )
-
-    time_names = (
-        TIME_NAMES
-        if time_names is None
-        else list(time_names)
-    )
-
-    # =========================================================
-    # Convert to NumPy
-    # =========================================================
+    class_names = CLASS_NAMES if class_names is None else list(class_names)
+    time_names = TIME_NAMES if time_names is None else list(time_names)
 
     if hasattr(y_true, "numpy"):
         y_true = y_true.numpy()
-
     if hasattr(y_pred, "numpy"):
         y_pred = y_pred.numpy()
 
-    y_true = np.asarray(
-        y_true,
-        dtype=np.float32,
-    )
+    y_true = np.asarray(y_true, dtype=np.float32)
+    y_pred = np.asarray(y_pred, dtype=np.float32)
 
-    y_pred = np.asarray(
-        y_pred,
-        dtype=np.float32,
-    )
-
-    # =========================================================
-    # Validation
-    # =========================================================
-
-    if y_true.ndim != 3:
-        raise ValueError(
-            f"y_true must have shape (N, T, C), "
-            f"got {y_true.shape}"
-        )
-
-    if y_pred.ndim != 3:
-        raise ValueError(
-            f"y_pred must have shape (N, T, C), "
-            f"got {y_pred.shape}"
-        )
-
-    if y_true.shape != y_pred.shape:
-        raise ValueError(
-            "y_true and y_pred must have identical shapes. "
-            f"Got {y_true.shape} and {y_pred.shape}."
-        )
+    if y_true.ndim != 3 or y_pred.ndim != 3 or y_true.shape != y_pred.shape:
+        raise ValueError(f"Expected matching 3D shapes (N, T, C), got {y_true.shape} and {y_pred.shape}.")
 
     n_samples, n_times, n_classes = y_true.shape
+    if n_classes != len(class_names) or n_times != len(time_names):
+        raise ValueError("Mismatch between tensor dimensions and class_names/time_names.")
 
-    if n_classes != len(class_names):
-        raise ValueError(
-            f"Expected {len(class_names)} classes, "
-            f"got {n_classes}."
-        )
+    if metadata is not None and len(metadata) != n_samples:
+        raise ValueError(f"metadata length ({len(metadata)}) must match y_true samples ({n_samples}).")
 
-    if n_times != len(time_names):
-        raise ValueError(
-            f"Expected {len(time_names)} timepoints, "
-            f"got {n_times}."
-        )
+    true_labels = np.argmax(y_true, axis=-1)  # (N, T)
+    pred_labels = np.argmax(y_pred, axis=-1)  # (N, T)
 
     # =========================================================
-    # Labels
-    #
-    # (N, 4)
+    # Subject-Level Trajectory Masks
     # =========================================================
+    step_true_delta = np.diff(true_labels, axis=1)  # (N, T-1): t -> t+1
+    step_pred_delta = np.diff(pred_labels, axis=1)
 
-    true_labels = np.argmax(
-        y_true,
-        axis=-1,
-    )
+    # Cumulative delta from baseline (t=0 -> t=h for h in 1..T-1)
+    cum_true_delta = true_labels[:, 1:] - true_labels[:, :1]
+    cum_pred_delta = pred_labels[:, 1:] - pred_labels[:, :1]
 
-    pred_labels = np.argmax(
-        y_pred,
-        axis=-1,
-    )
-
-    # =========================================================
-    # Subject-level groups
-    # =========================================================
-
-    # Stable:
-    # same diagnosis at every timepoint.
-
-    stable_mask = np.all(
-        true_labels
-        == true_labels[:, :1],
-        axis=1,
-    )
-
-    # Converter:
-    # at least one true diagnosis changes.
-
+    stable_mask = np.all(true_labels == true_labels[:, :1], axis=1)
     converter_mask = ~stable_mask
+    has_forward = np.any(step_true_delta > 0, axis=1)
+    has_reverse = np.any(step_true_delta < 0, axis=1)
 
-    # ---------------------------------------------------------
-    # Transition direction
-    #
-    # +1 / +2 = disease-state increase
-    # -1 / -2 = reverse transition
-    #  0      = stable transition
-    # ---------------------------------------------------------
-
-    true_delta = np.diff(
-        true_labels,
-        axis=1,
-    )
-
-    pred_delta = np.diff(
-        pred_labels,
-        axis=1,
-    )
-
-    has_forward = np.any(
-        true_delta > 0,
-        axis=1,
-    )
-
-    has_reverse = np.any(
-        true_delta < 0,
-        axis=1,
-    )
-
-    # Only forward/no-change transitions.
-
-    forward_converter_mask = (
-        converter_mask
-        & has_forward
-        & ~has_reverse
-    )
-
-    # Only reverse/no-change transitions.
-
-    reverse_converter_mask = (
-        converter_mask
-        & has_reverse
-        & ~has_forward
-    )
-
-    # At least one forward AND one reverse transition.
-
-    mixed_converter_mask = (
-        converter_mask
-        & has_forward
-        & has_reverse
-    )
+    cohort_masks = {
+        "all": np.ones(n_samples, dtype=bool),
+        "stable": stable_mask,
+        "converter": converter_mask,
+        "forward_converter": converter_mask & has_forward & ~has_reverse,
+        "reverse_converter": converter_mask & has_reverse & ~has_forward,
+        "mixed_converter": converter_mask & has_forward & has_reverse,
+    }
 
     # =========================================================
-    # Helper: safe division
+    # Helpers
     # =========================================================
+    def safe_div(a, b):
+        return float(a / b) if b > 0 else np.nan
 
-    def safe_divide(a, b):
-        if b == 0:
-            return np.nan
-        return float(a / b)
+    def binary_detection_stats(y_true_bin, y_pred_bin):
+        """Sensitivity (TPR), Specificity (TNR), FPR, Precision, F1."""
+        t = np.asarray(y_true_bin, dtype=bool).ravel()
+        p = np.asarray(y_pred_bin, dtype=bool).ravel()
+        if t.size == 0:
+            return {"support_pos": 0, "support_neg": 0, "sensitivity": np.nan, "specificity": np.nan, "fpr": np.nan, "precision": np.nan, "f1": np.nan}
 
-    # =========================================================
-    # Confusion matrix
-    # =========================================================
+        tp = int(np.sum(t & p))
+        fn = int(np.sum(t & ~p))
+        fp = int(np.sum(~t & p))
+        tn = int(np.sum(~t & ~p))
 
-    def confusion_matrix(
-        true,
-        pred,
-    ):
-        matrix = np.zeros(
-            (n_classes, n_classes),
-            dtype=np.int64,
-        )
-
-        for t, p in zip(
-            true.ravel(),
-            pred.ravel(),
-        ):
-            matrix[t, p] += 1
-
-        return matrix
-
-    # =========================================================
-    # Classification metrics
-    # =========================================================
-
-    def classification_metrics(
-        true,
-        pred,
-    ):
-        """
-        true/pred can have any shape.
-
-        They are flattened and treated as individual
-        classification decisions.
-        """
-
-        true = np.asarray(true).reshape(-1)
-        pred = np.asarray(pred).reshape(-1)
-
-        if true.size == 0:
-            return empty_classification_metrics()
-
-        cm = confusion_matrix(
-            true,
-            pred,
-        )
-
-        total = cm.sum()
-
-        accuracy = safe_divide(
-            np.trace(cm),
-            total,
-        )
-
-        per_class = {}
-
-        recalls = []
-        precisions = []
-        f1_scores = []
-
-        for c, name in enumerate(class_names):
-
-            tp = cm[c, c]
-
-            fn = (
-                cm[c, :].sum()
-                - tp
-            )
-
-            fp = (
-                cm[:, c].sum()
-                - tp
-            )
-
-            support = (
-                tp + fn
-            )
-
-            predicted_count = (
-                tp + fp
-            )
-
-            # ---------------------------------------------
-            # Recall
-            # ---------------------------------------------
-
-            recall = safe_divide(
-                tp,
-                support,
-            )
-
-            # ---------------------------------------------
-            # Precision
-            #
-            # If class exists in truth but model never
-            # predicts it, precision = 0.
-            # ---------------------------------------------
-
-            if predicted_count == 0:
-
-                precision = (
-                    0.0
-                    if support > 0
-                    else np.nan
-                )
-
-            else:
-
-                precision = float(
-                    tp / predicted_count
-                )
-
-            # ---------------------------------------------
-            # F1
-            # ---------------------------------------------
-
-            if support == 0:
-
-                f1 = np.nan
-
-            elif (
-                precision + recall
-                == 0
-            ):
-
-                f1 = 0.0
-
-            else:
-
-                f1 = float(
-                    2
-                    * precision
-                    * recall
-                    / (
-                        precision
-                        + recall
-                    )
-                )
-
-            per_class[name] = {
-                "precision": precision,
-                "recall": recall,
-                "f1": f1,
-                "support": int(support),
-                "predicted_count": int(
-                    predicted_count
-                ),
-            }
-
-            # Only include classes actually present
-            # in the true labels.
-
-            if support > 0:
-
-                recalls.append(recall)
-                precisions.append(precision)
-                f1_scores.append(f1)
-
-        balanced_accuracy = (
-            float(np.mean(recalls))
-            if recalls
-            else np.nan
-        )
-
-        macro_precision = (
-            float(np.mean(precisions))
-            if precisions
-            else np.nan
-        )
-
-        macro_recall = (
-            float(np.mean(recalls))
-            if recalls
-            else np.nan
-        )
-
-        macro_f1 = (
-            float(np.mean(f1_scores))
-            if f1_scores
-            else np.nan
-        )
+        sens = safe_div(tp, tp + fn)
+        spec = safe_div(tn, tn + fp)
+        fpr = safe_div(fp, fp + tn)
+        prec = safe_div(tp, tp + fp)
+        f1 = safe_div(2 * tp, 2 * tp + fp + fn)
 
         return {
-            "count": int(true.size),
-            "accuracy": accuracy,
-            "balanced_accuracy": balanced_accuracy,
-            "macro_precision": macro_precision,
-            "macro_recall": macro_recall,
-            "macro_f1": macro_f1,
+            "support_pos": tp + fn,
+            "support_neg": tn + fp,
+            "sensitivity": sens,
+            "specificity": spec,
+            "fpr": fpr,
+            "precision": prec,
+            "f1": f1,
+        }
+
+    def classification_metrics(true_arr, pred_arr):
+        t = np.asarray(true_arr).ravel()
+        p = np.asarray(pred_arr).ravel()
+        if t.size == 0:
+            return {
+                "count": 0,
+                "accuracy": np.nan,
+                "macro_precision": np.nan,
+                "macro_recall": np.nan,
+                "macro_f1": np.nan,
+                "confusion_matrix": np.zeros((n_classes, n_classes), dtype=int).tolist(),
+                "per_class": {c: {"precision": np.nan, "recall": np.nan, "f1": np.nan, "support": 0} for c in class_names},
+            }
+
+        cm = np.zeros((n_classes, n_classes), dtype=np.int64)
+        np.add.at(cm, (t, p), 1)
+
+        per_class = {}
+        precisions, recalls, f1s = [], [], []
+
+        for c, name in enumerate(class_names):
+            tp = cm[c, c]
+            support = int(cm[c, :].sum())
+            pred_cnt = int(cm[:, c].sum())
+
+            rec = safe_div(tp, support)
+            prec = 0.0 if (pred_cnt == 0 and support > 0) else safe_div(tp, pred_cnt)
+            f1 = np.nan if support == 0 else (0.0 if (prec + rec) == 0 else float(2 * prec * rec / (prec + rec)))
+
+            per_class[name] = {"precision": prec, "recall": rec, "f1": f1, "support": support}
+            if support > 0:
+                precisions.append(prec)
+                recalls.append(rec)
+                f1s.append(f1)
+
+        return {
+            "count": int(t.size),
+            "accuracy": safe_div(np.trace(cm), cm.sum()),
+            "macro_precision": float(np.mean(precisions)) if precisions else np.nan,
+            "macro_recall": float(np.mean(recalls)) if recalls else np.nan,
+            "macro_f1": float(np.mean(f1s)) if f1s else np.nan,
             "confusion_matrix": cm.tolist(),
             "per_class": per_class,
         }
 
-    def empty_classification_metrics():
+    # =========================================================
+    # 2 & 3. Transition Metrics (Overall, By Horizon, By Sub-Category, Sensitivity/FPR)
+    # =========================================================
+    def compute_transition_block(t_delta, p_delta, t_from_state, t_to_state, horizon_labels):
+        """
+        Computes exact delta accuracy, direction accuracy, sub-category breakdowns,
+        and transition sensitivity / FPR across given transition arrays of shape (M, H).
+        """
+        if t_delta.shape[0] == 0:
+            return {"transition_count": 0}
+
+        t_dir = np.sign(t_delta)
+        p_dir = np.sign(p_delta)
+
+        def _delta_summary(mask_2d):
+            cnt = int(np.sum(mask_2d))
+            if cnt == 0:
+                return {"count": 0, "exact_delta_accuracy": np.nan, "direction_accuracy": np.nan}
+            return {
+                "count": cnt,
+                "exact_delta_accuracy": float(np.mean(t_delta[mask_2d] == p_delta[mask_2d])),
+                "direction_accuracy": float(np.mean(t_dir[mask_2d] == p_dir[mask_2d])),
+            }
+
+        # Overall & by true direction sub-categories
+        overall = _delta_summary(np.ones_like(t_delta, dtype=bool))
+        by_direction_category = {
+            "stable (delta=0)": _delta_summary(t_delta == 0),
+            "any_change (delta!=0)": _delta_summary(t_delta != 0),
+            "forward (delta>0)": _delta_summary(t_delta > 0),
+            "reverse (delta<0)": _delta_summary(t_delta < 0),
+        }
+
+        # By specific state pair (e.g., CN->MCI, MCI->AD, MCI->CN)
+        by_state_pair = {}
+        for c_from, name_from in enumerate(class_names):
+            for c_to, name_to in enumerate(class_names):
+                pair_mask = (t_from_state == c_from) & (t_to_state == c_to)
+                if np.any(pair_mask):
+                    by_state_pair[f"{name_from}->{name_to}"] = _delta_summary(pair_mask)
+
+        # Sensitivity & False Positive Rate for detecting transitions
+        detection_rates = {
+            "any_transition": binary_detection_stats(t_delta != 0, p_delta != 0),
+            "forward_progression": binary_detection_stats(t_delta > 0, p_delta > 0),
+            "reverse_reversion": binary_detection_stats(t_delta < 0, p_delta < 0),
+        }
+
+        # Per-horizon breakdown
+        by_horizon = {}
+        for h_idx, h_name in enumerate(horizon_labels):
+            td_h = t_delta[:, h_idx]
+            pd_h = p_delta[:, h_idx]
+            tdir_h = t_dir[:, h_idx]
+            pdir_h = p_dir[:, h_idx]
+
+            def _h_sub(m1d):
+                c = int(np.sum(m1d))
+                if c == 0:
+                    return {"count": 0, "exact_delta_accuracy": np.nan, "direction_accuracy": np.nan}
+                return {
+                    "count": c,
+                    "exact_delta_accuracy": float(np.mean(td_h[m1d] == pd_h[m1d])),
+                    "direction_accuracy": float(np.mean(tdir_h[m1d] == pdir_h[m1d])),
+                }
+
+            by_horizon[h_name] = {
+                "overall": _h_sub(np.ones_like(td_h, dtype=bool)),
+                "by_direction_category": {
+                    "stable (delta=0)": _h_sub(td_h == 0),
+                    "any_change (delta!=0)": _h_sub(td_h != 0),
+                    "forward (delta>0)": _h_sub(td_h > 0),
+                    "reverse (delta<0)": _h_sub(td_h < 0),
+                },
+                "detection_rates": {
+                    "any_transition": binary_detection_stats(td_h != 0, pd_h != 0),
+                    "forward_progression": binary_detection_stats(td_h > 0, pd_h > 0),
+                    "reverse_reversion": binary_detection_stats(td_h < 0, pd_h < 0),
+                },
+            }
 
         return {
-            "count": 0,
-            "accuracy": np.nan,
-            "balanced_accuracy": np.nan,
-            "macro_precision": np.nan,
-            "macro_recall": np.nan,
-            "macro_f1": np.nan,
-            "confusion_matrix": (
-                np.zeros(
-                    (
-                        n_classes,
-                        n_classes,
-                    ),
-                    dtype=np.int64,
-                ).tolist()
+            "overall": overall,
+            "by_direction_category": by_direction_category,
+            "by_state_pair": by_state_pair,
+            "detection_rates": detection_rates,
+            "by_horizon": by_horizon,
+        }
+
+    def transition_metrics(mask):
+        step_names = [f"{time_names[i]}->{time_names[i+1]}" for i in range(n_times - 1)]
+        cum_names = [f"{time_names[0]}->{time_names[i]}" for i in range(1, n_times)]
+
+        return {
+            "step_to_step": compute_transition_block(
+                step_true_delta[mask],
+                step_pred_delta[mask],
+                true_labels[mask, :-1],
+                true_labels[mask, 1:],
+                step_names,
             ),
-            "per_class": {
-                name: {
-                    "precision": np.nan,
-                    "recall": np.nan,
-                    "f1": np.nan,
-                    "support": 0,
-                    "predicted_count": 0,
-                }
-                for name in class_names
+            "from_baseline": compute_transition_block(
+                cum_true_delta[mask],
+                cum_pred_delta[mask],
+                np.repeat(true_labels[mask, :1], n_times - 1, axis=1),
+                true_labels[mask, 1:],
+                cum_names,
+            ),
+        }
+
+    # =========================================================
+    # 3. Baseline vs. Future-Horizon Incremental Prognostic Value
+    # =========================================================
+    def prognostic_value_metrics(mask):
+        t_sub = true_labels[mask]
+        p_sub = pred_labels[mask]
+        if t_sub.shape[0] == 0:
+            return {}
+
+        baseline_true = t_sub[:, 0]
+        baseline_pred = p_sub[:, 0]
+
+        # Future horizons pooled (t = 1..T-1)
+        future_true = t_sub[:, 1:]
+        future_pred = p_sub[:, 1:]
+        baseline_repeated = np.repeat(baseline_true[:, None], n_times - 1, axis=1)
+
+        # Subset of future timepoints where diagnosis actually changed from baseline
+        changed_from_bl = future_true != baseline_repeated
+        unchanged_from_bl = ~changed_from_bl
+
+        by_future_horizon = {}
+        for h in range(1, n_times):
+            h_name = time_names[h]
+            changed_h = t_sub[:, h] != baseline_true
+
+            model_acc = safe_div(np.sum(p_sub[:, h] == t_sub[:, h]), len(t_sub))
+            persistence_acc = safe_div(np.sum(baseline_true == t_sub[:, h]), len(t_sub))
+
+            # Incremental value on future converters (where copying baseline fails 100% of the time)
+            conv_model_acc = safe_div(np.sum(p_sub[changed_h, h] == t_sub[changed_h, h]), np.sum(changed_h))
+
+            # Conditioned on getting baseline right
+            bl_correct = baseline_pred == baseline_true
+            cond_acc = safe_div(np.sum(p_sub[bl_correct, h] == t_sub[bl_correct, h]), np.sum(bl_correct))
+
+            by_future_horizon[h_name] = {
+                "model_accuracy": model_acc,
+                "baseline_persistence_accuracy": persistence_acc,
+                "accuracy_gain_over_persistence": model_acc - persistence_acc if not np.isnan(model_acc) else np.nan,
+                "future_changed_from_baseline_count": int(np.sum(changed_h)),
+                "future_changed_from_baseline_accuracy": conv_model_acc,
+                "accuracy_given_correct_baseline": cond_acc,
+            }
+
+        pooled_model_acc = safe_div(np.sum(future_pred == future_true), future_true.size)
+        pooled_persist_acc = safe_div(np.sum(baseline_repeated == future_true), future_true.size)
+
+        return {
+            "baseline_only": classification_metrics(baseline_true, baseline_pred),
+            "future_horizons_pooled": classification_metrics(future_true, future_pred),
+            "incremental_prognosis": {
+                "pooled_future_model_accuracy": pooled_model_acc,
+                "pooled_baseline_persistence_accuracy": pooled_persist_acc,
+                "pooled_gain_over_persistence": pooled_model_acc - pooled_persist_acc if not np.isnan(pooled_model_acc) else np.nan,
+                "future_changed_from_baseline_accuracy": safe_div(
+                    np.sum(future_pred[changed_from_bl] == future_true[changed_from_bl]),
+                    np.sum(changed_from_bl),
+                ),
+                "future_unchanged_from_baseline_accuracy": safe_div(
+                    np.sum(future_pred[unchanged_from_bl] == future_true[unchanged_from_bl]),
+                    np.sum(unchanged_from_bl),
+                ),
+                "by_future_horizon": by_future_horizon,
             },
         }
 
     # =========================================================
-    # Transition metrics
+    # Core Cohort Evaluator
     # =========================================================
+    def evaluate_cohort(mask):
+        mask = np.asarray(mask, dtype=bool)
+        t_sub = true_labels[mask]
+        p_sub = pred_labels[mask]
 
-    def transition_metrics(
-        subject_mask,
-    ):
-        """
-        Evaluate predicted longitudinal changes.
+        by_time = {
+            t_name: classification_metrics(t_sub[:, t], p_sub[:, t])
+            for t, t_name in enumerate(time_names)
+        }
 
-        true_delta:
-            CN -> MCI = +1
-            CN -> AD  = +2
-            MCI -> CN = -1
-            AD -> CN  = -2
-            stable    = 0
-        """
+        exact_seq = float(np.mean(np.all(t_sub == p_sub, axis=1))) if t_sub.shape[0] > 0 else np.nan
 
-        t_delta = true_delta[
-            subject_mask
-        ]
+        return {
+            "subject_count": int(np.sum(mask)),
+            "overall": classification_metrics(t_sub, p_sub),
+            "exact_sequence_accuracy": exact_seq,
+            "by_time": by_time,
+            "prognostic_value": prognostic_value_metrics(mask),
+            "transitions": transition_metrics(mask),
+        }
 
-        p_delta = pred_delta[
-            subject_mask
-        ]
+    # =========================================================
+    # 3. Metadata Analysis: Inferred Labels & Missingness Patterns
+    # =========================================================
+    def evaluate_metadata_slices(meta_df):
+        meta_results = {}
 
-        if t_delta.size == 0:
+        # A. Inferred vs. Observed Label Analysis
+        inferred_cols = ["is_inferred_DX", "is_inferred_DX6", "is_inferred_DX12", "is_inferred_DX24"]
+        if all(c in meta_df.columns for c in inferred_cols):
+            inf_matrix = meta_df[inferred_cols].to_numpy(dtype=bool)  # (N, 4)
+            obs_matrix = ~inf_matrix
 
-            return {
-                "transition_count": 0,
-                "exact_delta_accuracy": np.nan,
-                "direction_accuracy": np.nan,
-                "transition_mae": np.nan,
-                "changed_transition_accuracy": np.nan,
-                "changed_transition_direction_accuracy": np.nan,
+            # Cell-level (timepoint-level) observed vs inferred classification
+            meta_results["inferred_labels"] = {
+                "cell_level": {
+                    "observed_labels": classification_metrics(true_labels[obs_matrix], pred_labels[obs_matrix]),
+                    "inferred_labels": classification_metrics(true_labels[inf_matrix], pred_labels[inf_matrix]),
+                },
+                "by_horizon": {
+                    time_names[t]: {
+                        "observed": classification_metrics(true_labels[obs_matrix[:, t], t], pred_labels[obs_matrix[:, t], t]),
+                        "inferred": classification_metrics(true_labels[inf_matrix[:, t], t], pred_labels[inf_matrix[:, t], t]),
+                    }
+                    for t in range(n_times)
+                },
+                "trajectory_level": {
+                    "strictly_observed_trajectories": evaluate_cohort(np.all(obs_matrix, axis=1)),
+                    "trajectories_with_any_inferred": evaluate_cohort(np.any(inf_matrix, axis=1)),
+                },
             }
 
-        # -----------------------------------------------------
-        # Exact magnitude and direction.
-        #
-        # e.g.
-        #
-        # true +2, predicted +1 -> incorrect
-        # true -1, predicted -1 -> correct
-        # -----------------------------------------------------
-
-        exact_delta_accuracy = float(
-            np.mean(
-                t_delta
-                == p_delta
-            )
-        )
-
-        # -----------------------------------------------------
-        # Direction only:
-        #
-        # -1 = reverse
-        #  0 = no transition
-        # +1 = forward
-        # -----------------------------------------------------
-
-        true_direction = np.sign(
-            t_delta
-        )
-
-        pred_direction = np.sign(
-            p_delta
-        )
-
-        direction_accuracy = float(
-            np.mean(
-                true_direction
-                == pred_direction
-            )
-        )
-
-        # -----------------------------------------------------
-        # Transition magnitude error
-        # -----------------------------------------------------
-
-        transition_mae = float(
-            np.mean(
-                np.abs(
-                    t_delta
-                    - p_delta
-                )
-            )
-        )
-
-        # -----------------------------------------------------
-        # Evaluate only actual changing transitions
-        # -----------------------------------------------------
-
-        changed = (
-            t_delta != 0
-        )
-
-        if np.any(changed):
-
-            changed_transition_accuracy = float(
-                np.mean(
-                    t_delta[changed]
-                    == p_delta[changed]
-                )
-            )
-
-            changed_transition_direction_accuracy = float(
-                np.mean(
-                    true_direction[changed]
-                    == pred_direction[changed]
-                )
-            )
-
-        else:
-
-            changed_transition_accuracy = np.nan
-            changed_transition_direction_accuracy = np.nan
-
-        return {
-            "transition_count": int(
-                t_delta.size
-            ),
-
-            "changed_transition_count": int(
-                changed.sum()
-            ),
-
-            "exact_delta_accuracy":
-                exact_delta_accuracy,
-
-            "direction_accuracy":
-                direction_accuracy,
-
-            "transition_mae":
-                transition_mae,
-
-            "changed_transition_accuracy":
-                changed_transition_accuracy,
-
-            "changed_transition_direction_accuracy":
-                changed_transition_direction_accuracy,
-        }
-
-    # =========================================================
-    # Per-timepoint evaluation
-    # =========================================================
-
-    def timepoint_metrics(
-        subject_mask,
-    ):
-
-        results = {}
-
-        for t, time_name in enumerate(
-            time_names
-        ):
-
-            results[time_name] = (
-                classification_metrics(
-                    true_labels[
-                        subject_mask,
-                        t,
-                    ],
-                    pred_labels[
-                        subject_mask,
-                        t,
-                    ],
-                )
-            )
-
-        return results
-
-    # =========================================================
-    # Sequence metrics
-    # =========================================================
-
-    def sequence_metrics(
-        subject_mask,
-    ):
-
-        true = true_labels[
-            subject_mask
-        ]
-
-        pred = pred_labels[
-            subject_mask
-        ]
-
-        if true.shape[0] == 0:
-
-            return {
-                "subject_count": 0,
-                "exact_sequence_accuracy": np.nan,
-                "mean_timepoints_correct": np.nan,
+        # B. Missingness Patterns Analysis
+        if "n_missing_features" in meta_df.columns:
+            n_miss = meta_df["n_missing_features"].to_numpy()
+            bins = {
+                "complete_features (0 missing)": n_miss == 0,
+                "low_missing (1-3 missing)": (n_miss >= 1) & (n_miss <= 3),
+                "moderate_missing (4-8 missing)": (n_miss >= 4) & (n_miss <= 8),
+                "high_missing (>8 missing)": n_miss > 8,
+            }
+            by_missing_count = {
+                label: evaluate_cohort(b_mask)
+                for label, b_mask in bins.items()
+                if np.any(b_mask)
             }
 
-        # All four timepoints correct.
+            # Top exact missingness patterns (e.g., "FDG,AV45,ABETA,PTAU,TAU")
+            by_exact_pattern = {}
+            if "missing_feature_list" in meta_df.columns:
+                patterns = meta_df["missing_feature_list"].fillna("").replace("", "COMPLETE")
+                for pat, cnt in patterns.value_counts().head(10).items():
+                    pat_mask = (patterns == pat).to_numpy()
+                    by_exact_pattern[pat] = {
+                        "subject_count": int(cnt),
+                        "overall_accuracy": classification_metrics(true_labels[pat_mask], pred_labels[pat_mask])["accuracy"],
+                        "future_accuracy": classification_metrics(true_labels[pat_mask, 1:], pred_labels[pat_mask, 1:])["accuracy"],
+                        "step_transition_direction_accuracy": transition_metrics(pat_mask)["step_to_step"]["overall"]["direction_accuracy"],
+                    }
 
-        exact_sequence = np.all(
-            true == pred,
-            axis=1,
-        )
+            # Per-feature missing vs present accuracy impact
+            by_feature_missingness = {}
+            miss_flag_cols = [c for c in meta_df.columns if c.startswith("is_missing_")]
+            for col in miss_flag_cols:
+                feat_name = col.replace("is_missing_", "")
+                is_miss = meta_df[col].to_numpy(dtype=bool)
+                if np.any(is_miss) and np.any(~is_miss):
+                    by_feature_missingness[feat_name] = {
+                        "missing_count": int(np.sum(is_miss)),
+                        "present_future_accuracy": classification_metrics(true_labels[~is_miss, 1:], pred_labels[~is_miss, 1:])["accuracy"],
+                        "missing_future_accuracy": classification_metrics(true_labels[is_miss, 1:], pred_labels[is_miss, 1:])["accuracy"],
+                        "present_transition_dir_acc": transition_metrics(~is_miss)["step_to_step"]["overall"]["direction_accuracy"],
+                        "missing_transition_dir_acc": transition_metrics(is_miss)["step_to_step"]["overall"]["direction_accuracy"],
+                    }
 
-        # Fraction of four timepoints correct
-        # for each subject.
+            meta_results["missingness_analysis"] = {
+                "by_missing_count_bins": by_missing_count,
+                "top_missingness_patterns": by_exact_pattern,
+                "by_feature_missingness": by_feature_missingness,
+            }
 
-        per_subject_accuracy = np.mean(
-            true == pred,
-            axis=1,
-        )
-
-        return {
-            "subject_count": int(
-                true.shape[0]
-            ),
-
-            "exact_sequence_accuracy": float(
-                np.mean(
-                    exact_sequence
-                )
-            ),
-
-            "mean_timepoints_correct": float(
-                np.mean(
-                    per_subject_accuracy
-                )
-            ),
-        }
-
-    # =========================================================
-    # Complete cohort evaluation
-    # =========================================================
-
-    def evaluate_cohort(
-        mask,
-    ):
-
-        mask = np.asarray(
-            mask,
-            dtype=bool,
-        )
-
-        count = int(
-            np.sum(mask)
-        )
-
-        return {
-            "subject_count": count,
-
-            # Flatten all timepoints.
-            "overall": classification_metrics(
-                true_labels[mask],
-                pred_labels[mask],
-            ),
-
-            # Separate evaluation at each horizon.
-            "by_time": timepoint_metrics(
-                mask
-            ),
-
-            # Longitudinal sequence correctness.
-            "sequence": sequence_metrics(
-                mask
-            ),
-
-            # Transition correctness.
-            "transitions": transition_metrics(
-                mask
-            ),
-        }
+        return meta_results
 
     # =========================================================
-    # Overall per-class counts by time
+    # Final Output Assembly
     # =========================================================
-
-    class_distribution = {}
-
-    for t, time_name in enumerate(
-        time_names
-    ):
-
-        class_distribution[
-            time_name
-        ] = {}
-
-        for c, class_name in enumerate(
-            class_names
-        ):
-
-            class_distribution[
-                time_name
-            ][class_name] = int(
-                np.sum(
-                    true_labels[:, t]
-                    == c
-                )
-            )
-
-    # =========================================================
-    # Return
-    # =========================================================
-
-    return {
-        "sample_count": int(
-            n_samples
-        ),
-
+    results = {
+        "sample_count": int(n_samples),
         "class_names": class_names,
         "time_names": time_names,
-
-        # Dataset-level class distribution.
-        "class_distribution": (
-            class_distribution
-        ),
-
-        # Everybody.
-        "all": evaluate_cohort(
-            np.ones(
-                n_samples,
-                dtype=bool,
-            )
-        ),
-
-        # Never changes diagnosis.
-        "stable": evaluate_cohort(
-            stable_mask
-        ),
-
-        # Changes at least once.
-        "converter": evaluate_cohort(
-            converter_mask
-        ),
-
-        # Only moves toward higher class values.
-        "forward_converter": evaluate_cohort(
-            forward_converter_mask
-        ),
-
-        # Only moves toward lower class values.
-        "reverse_converter": evaluate_cohort(
-            reverse_converter_mask
-        ),
-
-        # Has both directions somewhere in trajectory.
-        "mixed_converter": evaluate_cohort(
-            mixed_converter_mask
-        ),
-
-        "cohort_counts": {
-            "stable": int(
-                stable_mask.sum()
-            ),
-            "converter": int(
-                converter_mask.sum()
-            ),
-            "forward_converter": int(
-                forward_converter_mask.sum()
-            ),
-            "reverse_converter": int(
-                reverse_converter_mask.sum()
-            ),
-            "mixed_converter": int(
-                mixed_converter_mask.sum()
-            ),
+        "cohorts": {
+            name: evaluate_cohort(mask)
+            for name, mask in cohort_masks.items()
         },
     }
 
-def evaluate_auxiliary_matrices(y_true, y_pred, threshold=0.5):
+    if metadata is not None:
+        results["metadata_analysis"] = evaluate_metadata_slices(metadata)
 
-    # =========================================================
-    # Trajectory
-    # =========================================================
-
-    true_trajectory = y_true["trajectory"].astype(int).reshape(-1)
-    pred_trajectory_prob = y_pred["trajectory"].reshape(-1) 
-    pred_trajectory = (
-        pred_trajectory_prob >= 0.5
-    ).astype(int)
-
-    trajectory_cm = confusion_matrix(
-        true_trajectory,
-        pred_trajectory,
-        labels=[0, 1]
-    )
-
-    # =========================================================
-    # Conversion
-    # =========================================================
-
-    true_hazard = np.asarray(
-        y_true["conversion_hazard"]
-    )  # (N, 3, 2)
-
-    pred_hazard = np.asarray(
-        y_pred["conversion_hazard"]
-    )  # (N, 3)
-
-    # True: take class 0 = conversion probability
-    true_conversion_prob = true_hazard[:, :, 0]  # (N, 3)
-
-    # Prediction is already probability for conversion
-    pred_conversion_prob = pred_hazard  # (N, 3)
-
-    # =========================================================
-    # Determine conversion time
-    # =========================================================
-
-    conversion_months = np.array([6, 12, 24])
-
-    # True conversion
-    true_converted = true_conversion_prob >= 0.5
-
-    true_has_conversion = true_converted.any(axis=1)
-
-    true_first_conversion = np.argmax(
-        true_converted,
-        axis=1
-    )
-
-    # Predicted conversion
-    pred_converted = pred_conversion_prob >= threshold
-
-    pred_has_conversion = pred_converted.any(axis=1)
-
-    pred_first_conversion = np.argmax(
-        pred_converted,
-        axis=1
-    )
-
-    # 0 = no conversion
-    true_conversion_time = np.zeros(
-        len(true_hazard),
-        dtype=np.int32
-    )
-
-    pred_conversion_time = np.zeros(
-        len(pred_hazard),
-        dtype=np.int32
-    )
-
-    true_conversion_time[true_has_conversion] = (
-        conversion_months[
-            true_first_conversion[true_has_conversion]
-        ]
-    )
-
-    pred_conversion_time[pred_has_conversion] = (
-        conversion_months[
-            pred_first_conversion[pred_has_conversion]
-        ]
-    )
-
-    # =========================================================
-    # Conversion-time confusion matrix
-    # =========================================================
-
-    conversion_cm = confusion_matrix(
-        true_conversion_time,
-        pred_conversion_time,
-        labels=[0, 6, 12, 24]
-    )
-
-    return {
-        "trajectory_cm": trajectory_cm.tolist(),
-        "conversion_cm": conversion_cm.tolist(),
-
-        "true_trajectory": true_trajectory.tolist(),
-        "pred_trajectory": pred_trajectory_prob.tolist(),
-
-        "true_conversion_time": true_conversion_time.tolist(),
-        "pred_conversion_time": pred_conversion_time.tolist(),
-
-        "true_conversion_prob": true_conversion_prob.tolist(),
-        "pred_conversion_prob": pred_conversion_prob.tolist(),
-    }
+    return results

@@ -116,6 +116,14 @@ class AlzProgNetExperiment(BaseCVExperiment):
             y_train["predictions"]
         )
 
+        if loss_config.get("unweighted", False):  # or e.g. not loss_config.get("use_class_weights", True)
+            _, num_times, num_classes = y_train["predictions"].shape
+            class_weights = np.ones((num_times, num_classes), dtype=np.float32)
+        else:
+            class_weights = compute_time_class_weights(
+                y_train["predictions"]
+            )
+
         loss_fn = LongitudinalTransitionLoss(
             class_weights=class_weights,
 

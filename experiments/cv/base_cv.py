@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import keras
 
+from pandas import DataFrame
 from sklearn.model_selection import (
     StratifiedGroupKFold,
     GroupShuffleSplit,
@@ -34,6 +35,7 @@ class BaseCVExperiment(ABC):
     y_stable: np.ndarray
     groups: np.ndarray
     config: dict
+    metadata: DataFrame
 
     output_dir: Path = Path("results")
 
@@ -95,6 +97,8 @@ class BaseCVExperiment(ABC):
             "groups_train": self.groups[train_idx],
             "groups_test": self.groups[test_idx],
 
+            "metadata_train": self.metadata.iloc[train_idx],
+            "metadata_test": self.metadata.iloc[test_idx],
         }
 
     # ---------------------------------------------------------
@@ -294,6 +298,9 @@ class BaseCVExperiment(ABC):
 
             y_train_raw = self.y[train_idx]
             y_val_raw = self.y[val_idx]
+
+            metadata_train = self.metadata.iloc[train_idx],
+            metadata_val =  self.metadata.iloc[val_idx],
 
             # ---------------------------------------------
             # 2. Preprocessing

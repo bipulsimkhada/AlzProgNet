@@ -14,7 +14,7 @@ from experiments.configs.traditional_ml import TRADITIONAL_ML_CONFIGS
 from experiments.configs.alzprognet import ALZPROGNET_CONFIGS
 from experiments.configs.evaluate import EVALUATION_CONFIG
 
-from experiments.test import evaluate_ensemble
+from experiments.evaluation.ensemble_evaluator import EnsembleEvaluator
 
 
 # ---------------------------------------------------------------------
@@ -35,6 +35,23 @@ def _run_experiment_worker(experiment_class, kwargs):
         traceback.print_exc()
         raise
 
+def _run_evaluation_worker(
+    config: dict,
+    eval_kwargs: dict,
+) -> None:
+    """
+    Worker function for multiprocessing ensemble evaluation.
+
+    Must remain at module level for multiprocessing spawn compatibility.
+    """
+    try:
+        ExperimentRunner.configure_environment()
+        evaluator = EnsembleEvaluator(config=config)
+        evaluator.evaluate(**eval_kwargs)
+        print("worker: evaluation returned successfully")
+    except Exception:
+        traceback.print_exc()
+        raise
 
 # ---------------------------------------------------------------------
 # Experiment runner
@@ -74,6 +91,7 @@ class ExperimentRunner:
         self.y_train = None
         self.y_stable_train = None
         self.groups_train = None
+        self.metadata_train = None
 
         self.X_test = None
         self.y_test = None
@@ -139,6 +157,7 @@ class ExperimentRunner:
         self.y_train = self.target_tensors[self.train_idx]
         self.y_stable_train = self.y_stable[self.train_idx]
         self.groups_train = self.groups[self.train_idx]
+        self.metadata_train = self.metadata.iloc[self.train_idx]
 
         self.X_test = self.X.iloc[self.test_idx]
         self.y_test = self.target_tensors[self.test_idx]
@@ -205,6 +224,7 @@ class ExperimentRunner:
             "groups": self.groups_train,
             "n_splits": 10,
             "random_state": self.random_state,
+            "metadata": self.metadata_train
         }
 
         if self.experiment_type == "traditional_ml":
@@ -291,22 +311,44 @@ class ExperimentRunner:
     # -----------------------------------------------------------------
 
     def run_evaluation(self):
+        config = EVALUATION_CONFIG
+        config_name = config["name"]
+
         print("\n" + "=" * 80)
-        print("EVALUATING ENSEMBLE")
+        print(f"EVALUATING ENSEMBLE: {config_name}")
         print("=" * 80)
 
-        config = EVALUATION_CONFIG
+        eval_kwargs = {
+            "X_test": self.X_test,
+            "y_test": self.y_test,
+            "y_stable": self.y_stable_test,
+            "metadata_test": self.metadata_test,
+            "groups_test": self.groups[self.test_idx],
+            "X_train": self.X_train,
+            "y_train": self.y_train,
+            "y_stable_train": self.y_stable_train,
+            "groups_train": self.groups_train,
+            "random_state": self.random_state,
+        }
 
-        evaluate_ensemble(
-            config["model_path"],
-            self.X_test,
-            self.y_test,
-            self.y_stable_test,
-            self.metadata_test,
-            config["modalities"],
-            config["name"],
-            config["preprocessing_path"],
+        process = mp.Process(
+            target=_run_evaluation_worker,
+            args=(config, eval_kwargs),
+            name=f"eval-{config_name}",
         )
+
+        process.start()
+        print(f"Started evaluation process PID={process.pid} for {config_name}")
+        process.join()
+
+        if process.exitcode != 0:
+            raise RuntimeError(
+                f"Evaluation '{config_name}' failed "
+                f"with exit code {process.exitcode}"
+            )
+
+        print(f"SUCCESS: {config_name} (PID={process.pid})")
+
     # -----------------------------------------------------------------
     # Main dispatcher
     # -----------------------------------------------------------------
