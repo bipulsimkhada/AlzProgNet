@@ -1,6 +1,3 @@
-from numpy import False_
-
-
 MODALITIES = {
     "mri": (6, slice(None, 6)),
     "pet": (2, slice(6, 8)),
@@ -558,7 +555,7 @@ ALZPROGNET_CONFIGS = [
             "return_details": True,
         },
         "loss": {
-            "unweighted": False,
+            "unweighted": True_,
             "transition_loss_weight": 0.0,
             "transition_loss": "mse",
             "stable_transition_weight": 1.0,
@@ -584,7 +581,7 @@ ALZPROGNET_CONFIGS = [
             "return_details": True,
         },
         "loss": {
-            "unweighted": True,
+            "unweighted": False,
             "transition_loss_weight": 0.0,
             "transition_loss": "mse",
             "stable_transition_weight": 1.0,
