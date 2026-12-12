@@ -90,12 +90,14 @@ class TraditionalMLExperiment(BaseCVExperiment):
         X_train_raw,
         X_val_raw,
         fold,
+        fit: bool = True,
     ):
         """
-        Do not fit preprocessing here.
+        Do not fit or load standalone preprocessing here.
 
-        Preprocessing is included in the sklearn Pipeline
-        and fitted independently inside each inner CV split.
+        Preprocessing is embedded inside each horizon's saved
+        sklearn Pipeline and is applied automatically during
+        fit() and predict_proba().
         """
 
         return X_train_raw, X_val_raw
@@ -331,10 +333,7 @@ class TraditionalMLExperiment(BaseCVExperiment):
         horizon_name,
     ):
 
-        model_path = (
-            self.model_dir
-            / f"{self.name}_{horizon_name}_fold_{fold}.joblib"
-        )
+        model_path = self._get_model_path(fold, horizon_name)
 
         joblib.dump(model, model_path)
 
@@ -578,9 +577,48 @@ class TraditionalMLExperiment(BaseCVExperiment):
         self,
         y_val,
         y_pred,
+        metadata_val
     ):
 
         return evaluate_model(
             y_val["predictions"],
             y_pred["predictions"],
+            metadata_val
         )
+
+    # ---------------------------------------------------------
+    # Load model
+    # ---------------------------------------------------------
+
+    def _get_model_path(self, fold: int, horizon_name: str) -> Path:
+        return (
+            self.model_dir
+            / f"{self.name}_{horizon_name}_fold_{fold}.joblib"
+        )
+
+    def load_fold_model(self, fold: int):
+
+        horizon_configs = self.config["horizons"]
+        models = {}
+        loaded_paths = {}
+
+        for horizon_name in horizon_configs.keys():
+            model_path = self._get_model_path(fold, horizon_name)
+
+            if not model_path.exists():
+                raise FileNotFoundError(
+                    f"Saved model not found for {horizon_name} "
+                    f"(fold {fold}) at: {model_path}"
+                )
+
+            models[horizon_name] = joblib.load(model_path)
+            loaded_paths[horizon_name] = str(model_path)
+            print(f"Loaded model: {model_path}")
+
+        load_info = {
+            "model_type": self.model_config["model_type"],
+            "model_name": self.name,
+            "loaded_models": loaded_paths,
+        }
+
+        return models, load_info

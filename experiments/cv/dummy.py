@@ -27,11 +27,15 @@ class DummyExperiment(BaseCVExperiment):
     # Preprocessing
     # ---------------------------------------------------------
 
-    def preprocess_fold(self, X_train_raw, X_val_raw, fold):
-
+    def preprocess_fold(
+        self,
+        X_train_raw,
+        X_val_raw,
+        fold,
+        fit: bool = True,
+    ):
         # Dummy baselines do not use input features.
         # Therefore, no preprocessing is necessary.
-
         return X_train_raw, X_val_raw
 
     # ---------------------------------------------------------
@@ -132,9 +136,21 @@ class DummyExperiment(BaseCVExperiment):
     # Evaluation
     # ---------------------------------------------------------
 
-    def evaluate_fold(self, y_val, y_pred):
+    def evaluate_fold(self, y_val, y_pred, metadata_val):
 
         return evaluate_model(
             y_val["predictions"],
             y_pred["predictions"],
+            metadata_val
         )
+
+    # ---------------------------------------------------------
+    # Model Loading
+    # ---------------------------------------------------------
+
+    def load_fold_model(self, fold: int):
+        # Dummy baselines have no saved model artifacts;
+        # predictions are computed deterministically in predict_fold.
+        return None, {
+            "baseline_strategy": self.config["baseline"]["strategy"]
+        }

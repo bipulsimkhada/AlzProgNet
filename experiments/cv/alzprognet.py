@@ -279,18 +279,7 @@ class AlzProgNetExperiment(BaseCVExperiment):
 
         # Explicitly load best checkpoint
         if model_path.exists():
-
-            model = keras.models.load_model(
-                model_path,
-
-                custom_objects={
-                    "LongitudinalTransitionLoss":
-                        LongitudinalTransitionLoss,
-
-                    "grouped_categorical_accuracy":
-                        grouped_categorical_accuracy,
-                },
-            )
+            model, _ = self.load_fold_model(fold)
 
         # Training metadata
         training_info = {
@@ -338,11 +327,39 @@ class AlzProgNetExperiment(BaseCVExperiment):
     # Evaluation
     # ---------------------------------------------------------
 
-    def evaluate_fold(self, y_val, y_pred):
+    def evaluate_fold(self, y_val, y_pred, metadata_val):
 
         results = evaluate_model(
             y_val["predictions"],
             y_pred["predictions"],
+            metadata_val
+
         )
 
         return results
+
+    # ---------------------------------------------------------
+    # Model Loading
+    # ---------------------------------------------------------
+
+    def load_fold_model(self, fold: int):
+
+        model_path = self.model_dir / f"model_{fold}.keras"
+
+        if not model_path.exists():
+            raise FileNotFoundError(
+                f"Saved model checkpoint not found at: {model_path}"
+            )
+
+        model = keras.models.load_model(
+            model_path,
+            custom_objects={
+                "AlzProgNet": AlzProgNet,
+                "LongitudinalTransitionLoss": LongitudinalTransitionLoss,
+                "grouped_categorical_accuracy": grouped_categorical_accuracy,
+            },
+        )
+
+        print(f"Loaded model checkpoint: {model_path}")
+
+        return model, {"loaded_from": str(model_path)}

@@ -21,7 +21,12 @@ from experiments.evaluation.ensemble_evaluator import EnsembleEvaluator
 # Process worker
 # ---------------------------------------------------------------------
 
-def _run_experiment_worker(experiment_class, kwargs):
+def _run_experiment_worker(
+    experiment_class,
+    kwargs: dict,
+    train: bool = True,
+    save_suffix: str | None = None,
+):
     """
     Worker function for multiprocessing.
 
@@ -29,11 +34,13 @@ def _run_experiment_worker(experiment_class, kwargs):
     """
     try:
         experiment = experiment_class(**kwargs)
-        experiment.run_cv()
-        print("worker: cv retured successfully")
+        experiment.run_cv(train=train, save_suffix=save_suffix)
+        mode_str = "training + eval" if train else "eval-only"
+        print(f"worker: cv ({mode_str}) returned successfully")
     except Exception:
         traceback.print_exc()
         raise
+
 
 def _run_evaluation_worker(
     config: dict,
@@ -53,6 +60,7 @@ def _run_evaluation_worker(
         traceback.print_exc()
         raise
 
+
 # ---------------------------------------------------------------------
 # Experiment runner
 # ---------------------------------------------------------------------
@@ -66,13 +74,27 @@ class ExperimentRunner:
         "evaluate",
     )
 
+    MODES = (
+        "train",
+        "eval",
+    )
+
     def __init__(
         self,
         experiment_type: str,
+        mode: str = "train",
+        save_suffix: str | None = None,
         n_splits: int = 10,
         random_state: int = RANDOM_STATE,
     ):
+        if mode not in self.MODES:
+            raise ValueError(
+                f"Unsupported mode '{mode}'. Expected one of {self.MODES}."
+            )
+
         self.experiment_type = experiment_type
+        self.mode = mode
+        self.save_suffix = save_suffix
         self.n_splits = n_splits
         self.random_state = random_state
 
@@ -97,6 +119,10 @@ class ExperimentRunner:
         self.y_test = None
         self.y_stable_test = None
         self.metadata_test = None
+
+    @property
+    def is_training(self) -> bool:
+        return self.mode == "train"
 
     # -----------------------------------------------------------------
     # Initialization
@@ -224,7 +250,7 @@ class ExperimentRunner:
             "groups": self.groups_train,
             "n_splits": 10,
             "random_state": self.random_state,
-            "metadata": self.metadata_train
+            "metadata": self.metadata_train,
         }
 
         if self.experiment_type == "traditional_ml":
@@ -262,9 +288,15 @@ class ExperimentRunner:
                 f"'{self.experiment_type}'"
             )
 
+        action_label = (
+            "TRAINING + EVALUATING"
+            if self.is_training
+            else "EVALUATING SAVED MODELS FOR"
+        )
+
         print("\n" + "=" * 80)
-        print(f"RUNNING {self.experiment_type.upper()} EXPERIMENTS")
-        print(f"Configurations: {len(configs)}")
+        print(f"{action_label} {self.experiment_type.upper()} EXPERIMENTS")
+        print(f"Configurations: {len(configs)} | Mode: {self.mode}")
         print("=" * 80)
 
         for i, config in enumerate(configs, start=1):
@@ -273,7 +305,7 @@ class ExperimentRunner:
             print("\n" + "-" * 80)
             print(
                 f"Configuration {i}/{len(configs)}: "
-                f"{config_name}"
+                f"{config_name} [{self.mode}]"
             )
             print("-" * 80)
 
@@ -281,15 +313,20 @@ class ExperimentRunner:
 
             process = mp.Process(
                 target=_run_experiment_worker,
-                args=(experiment_class, kwargs),
-                name=f"{self.experiment_type}-{config_name}",
+                args=(
+                    experiment_class,
+                    kwargs,
+                    self.is_training,
+                    self.save_suffix,
+                ),
+                name=f"{self.experiment_type}-{self.mode}-{config_name}",
             )
 
             process.start()
 
             print(
                 f"Started process PID={process.pid} "
-                f"for {config_name}"
+                f"for {config_name} (mode={self.mode})"
             )
 
             # Run one configuration at a time.
@@ -297,12 +334,12 @@ class ExperimentRunner:
 
             if process.exitcode != 0:
                 raise RuntimeError(
-                    f"Experiment '{config_name}' failed "
+                    f"Experiment '{config_name}' ({self.mode}) failed "
                     f"with exit code {process.exitcode}"
                 )
 
             print(
-                f"SUCCESS: {config_name} "
+                f"SUCCESS: {config_name} [{self.mode}] "
                 f"(PID={process.pid})"
             )
 
@@ -397,6 +434,29 @@ def main():
     )
 
     parser.add_argument(
+        "-m",
+        "--mode",
+        dest="mode",
+        default="train",
+        choices=ExperimentRunner.MODES,
+        help=(
+            "Execution mode for CV experiments: "
+            "'train' fits and evaluates models (default); "
+            "'eval' loads existing saved models and runs evaluation only."
+        ),
+    )
+
+    parser.add_argument(
+        "--save-suffix",
+        dest="save_suffix",
+        default=None,
+        help=(
+            "Optional suffix for saved result files "
+            "(e.g., 'eval' -> result_0_eval.json)."
+        ),
+    )
+
+    parser.add_argument(
         "--n-splits",
         type=int,
         default=10,
@@ -417,6 +477,8 @@ def main():
 
     runner = ExperimentRunner(
         experiment_type=args.experiment_type,
+        mode=args.mode,
+        save_suffix=args.save_suffix,
         n_splits=args.n_splits,
         random_state=args.random_state,
     )
