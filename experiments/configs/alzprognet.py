@@ -555,7 +555,7 @@ ALZPROGNET_CONFIGS = [
             "return_details": True,
         },
         "loss": {
-            "unweighted": True_,
+            "unweighted": True,
             "transition_loss_weight": 0.0,
             "transition_loss": "mse",
             "stable_transition_weight": 1.0,

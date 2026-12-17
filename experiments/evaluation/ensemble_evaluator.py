@@ -3,6 +3,7 @@ import gc
 import json
 import joblib
 import keras
+import math
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.model_selection import StratifiedGroupKFold
@@ -49,6 +50,9 @@ class EnsembleEvaluator:
         base_results = Path(config.get("results_dir", "results"))
         self.results_dir = base_results / f"ensembled_{self.run_name}"
         self.results_dir.mkdir(parents=True, exist_ok=True)
+
+        self.paper_figures = config.get("paper_figures", [])
+        self.paper_figure_cols = config.get("paper_figure_cols", 4)
 
     # ------------------------------------------------------------------
     # Reconstruct exact CV validation splits from training pool
@@ -334,7 +338,7 @@ class EnsembleEvaluator:
             ax_top.set_xlim(0.3, 1.0)
             ax_top.set_ylim(0.0, 1.05)
             ax_top.grid(True, alpha=0.25)
-            ax_top.legend(loc="upper left", fontsize=7.5)
+            ax_top.legend(loc="lower right", fontsize=7.5)
             if col == 0:
                 ax_top.set_ylabel("Observed Empirical Accuracy")
 
@@ -428,6 +432,7 @@ class EnsembleEvaluator:
             ],
             patch_artist=True,
             showfliers=False,
+            medianprops=dict(color="#172554", linewidth=2)
         )
         for patch, color in zip(bp["boxes"], ["#1b9e77", "#d95f02"]):
             patch.set_facecolor(color)
@@ -613,6 +618,11 @@ class EnsembleEvaluator:
                 y_test_stacked, y_mean_cal, y_sd_cal, metadata_test
             )
 
+        if self.paper_figures:
+            self._render_paper_figures(
+                y_test_stacked, y_mean_cal, y_sd_cal, metadata_test
+            )
+
         print("\nEvaluation complete.")
         print(f"Consolidated report:   {result_path}")
         print(f"Calibration plot:      {self.results_dir / 'calibration_reliability_plot.png'}")
@@ -642,3 +652,70 @@ class EnsembleEvaluator:
             fig_path = self.results_dir / f"figure_{index}_RID_{rid}_{viscode}.png"
             fig.savefig(fig_path, dpi=300, bbox_inches="tight")
             plt.close(fig)
+
+    def _render_paper_figures(
+        self,
+        y_true: np.ndarray,
+        y_pred_mean: np.ndarray,
+        y_pred_sd: np.ndarray,
+        metadata_test,
+    ) -> None:
+        lookup = {
+            (str(row["RID"]), str(row["VISCODE"])): idx
+            for idx, (_, row) in enumerate(metadata_test.iterrows())
+        }
+
+        n_cols = self.paper_figure_cols
+
+        for group in self.paper_figures:
+            name = group["name"]
+            samples = group.get("samples", [])
+            if not samples:
+                continue
+
+            n_rows = math.ceil(len(samples) / n_cols)
+            fig, axes = plt.subplots(
+                n_rows,
+                n_cols,
+                figsize=(6 * n_cols, 5.2 * n_rows),
+                squeeze=False,
+            )
+
+            for i, (rid, viscode) in enumerate(samples):
+                r, c = divmod(i, n_cols)
+                ax = axes[r, c]
+                idx = lookup.get((str(rid), str(viscode)))
+
+                if idx is None:
+                    print(
+                        f"Warning: Sample (RID={rid}, VISCODE={viscode}) "
+                        f"not found in metadata_test."
+                    )
+                    ax.axis("off")
+                    continue
+
+                adpg_visualizer(
+                    y_true[idx],
+                    y_pred_mean[idx],
+                    y_pred_sd[idx],
+                    rid,
+                    viscode,
+                    ax=ax,
+                    show_row_labels=(c == 0),
+                )
+
+            for i in range(len(samples), n_rows * n_cols):
+                r, c = divmod(i, n_cols)
+                axes[r, c].axis("off")
+
+            title = group.get("title")
+            if title:
+                fig.suptitle(title, fontsize=15, fontweight="bold", y=1.02)
+
+            fig.subplots_adjust(wspace=0.30, hspace=0.68)
+            png_path = self.results_dir / f"paper_figure_{name}.png"
+            pdf_path = self.results_dir / f"paper_figure_{name}.pdf"
+            fig.savefig(png_path, dpi=300, bbox_inches="tight")
+            fig.savefig(pdf_path, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Saved paper figure ({len(samples)} samples): {png_path}")

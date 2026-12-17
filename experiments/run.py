@@ -3,6 +3,9 @@ import multiprocessing as mp
 import os
 import traceback
 
+from pathlib import Path
+from experiments.cv.base_cv import BaseCVExperiment
+
 import numpy as np
 from sklearn.model_selection import StratifiedGroupKFold
 
@@ -72,6 +75,7 @@ class ExperimentRunner:
         "traditional_ml",
         "dummy",
         "evaluate",
+        "stats",
     )
 
     MODES = (
@@ -387,6 +391,51 @@ class ExperimentRunner:
         print(f"SUCCESS: {config_name} (PID={process.pid})")
 
     # -----------------------------------------------------------------
+    # Dataset & fold statistics
+    # -----------------------------------------------------------------
+
+    def run_stats(self):
+        print("\n" + "=" * 80)
+        print("COMPUTING DATASET & FOLD STATISTICS")
+        print("=" * 80)
+
+        dx_cols = ("DX", "DX6", "DX12", "DX24")
+
+        # Locate which DataFrame holds the DX columns (self.y vs self.metadata)
+        if all(c in self.y.columns for c in dx_cols):
+            dx_source = self.y
+        elif all(c in self.metadata.columns for c in dx_cols):
+            dx_source = self.metadata
+        else:
+            dx_source = None
+            print(
+                f"Warning: {dx_cols} not found in y or metadata; "
+                "falling back to y_stable for stable/converter counts."
+            )
+
+        dx_df_train = dx_source.iloc[self.train_idx] if dx_source is not None else None
+        dx_df_test = dx_source.iloc[self.test_idx] if dx_source is not None else None
+
+        filename = (
+            f"dataset_stats_{self.save_suffix}.json"
+            if self.save_suffix
+            else "dataset_stats.json"
+        )
+
+        BaseCVExperiment.compute_dataset_stats(
+            X_train=self.X_train,
+            y_stable_train=self.y_stable_train,
+            groups_train=self.groups_train,
+            dx_df_train=dx_df_train,
+            y_stable_test=self.y_stable_test,
+            groups_test=self.groups[self.test_idx],
+            dx_df_test=dx_df_test,
+            n_splits=self.n_splits,
+            random_state=self.random_state,
+            save_path=Path("results") / filename,
+        )
+
+    # -----------------------------------------------------------------
     # Main dispatcher
     # -----------------------------------------------------------------
 
@@ -403,6 +452,9 @@ class ExperimentRunner:
 
         elif self.experiment_type == "evaluate":
             self.run_evaluation()
+
+        elif self.experiment_type == "stats":
+            self.run_stats()
 
         else:
             raise ValueError(
