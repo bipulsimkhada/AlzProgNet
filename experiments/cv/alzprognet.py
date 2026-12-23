@@ -86,10 +86,10 @@ class AlzProgNetExperiment(BaseCVExperiment):
             use_time=model_config.get("use_time", True),
             use_gate=model_config.get("use_gate", True),
 
-            use_residual=True,
+            use_residual=model_config.get("use_residual", True),
             use_interaction=model_config.get("use_interaction", True),
 
-            initial_residual_scale=0.25,
+            initial_residual_scale=model_config.get("initial_residual_scale", 0.25),
             delta_dropout=0.05,
 
             horizon_dropout_rate=model_config.get(

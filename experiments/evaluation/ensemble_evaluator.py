@@ -18,7 +18,7 @@ from visualizer.adpg import adpg_visualizer
 
 from experiments.evaluation.calibration import TrajectoryCalibrator, CalibrationAndUncertaintyAnalyzer
 from experiments.evaluation.bootstrap import ParticipantClusterBootstrap
-
+from utils import set_pub_style
 
 class EnsembleEvaluator:
     """
@@ -53,6 +53,8 @@ class EnsembleEvaluator:
 
         self.paper_figures = config.get("paper_figures", [])
         self.paper_figure_cols = config.get("paper_figure_cols", 4)
+
+        set_pub_style()
 
     # ------------------------------------------------------------------
     # Reconstruct exact CV validation splits from training pool
@@ -368,14 +370,14 @@ class EnsembleEvaluator:
             if col == 0:
                 ax_bot.set_ylabel("Visits")
 
-        fig.suptitle(
-            "Probability Reliability Diagrams (Participant Test Set)",
-            fontsize=12,
-            y=1.02,
-        )
         fig.tight_layout()
+
         fig_path = self.results_dir / "calibration_reliability_plot.png"
         fig.savefig(fig_path, dpi=300, bbox_inches="tight")
+
+        pdf_path = self.results_dir / "calibration_reliability_plot.pdf"
+        fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
+
         plt.close(fig)
 
         return calibration_summary
@@ -453,6 +455,10 @@ class EnsembleEvaluator:
 
         ax_c1 = axes[2]
         ax_c2 = ax_c1.twinx()
+        ax_c2.spines["right"].set_visible(True)
+        ax_c2.spines["top"].set_visible(True)
+        ax_c2.spines["right"].set_color("black")  # or "#d95f02" to match the y-axis label
+        ax_c2.spines["right"].set_linewidth(0.8)  # match default spine width
         l1 = ax_c1.plot(coverages * 100, brier_cov, "o-", color="#2b5c8f", label="Brier Error")
         l2 = ax_c2.plot(coverages * 100, err_cov, "s--", color="#d95f02", label="Error Rate")
         ax_c1.set_xlabel("Participant-Visit Coverage (% Retained)")
@@ -466,6 +472,9 @@ class EnsembleEvaluator:
         fig.tight_layout()
         fig_path = self.results_dir / "ensemble_disagreement_vs_error.png"
         fig.savefig(fig_path, dpi=300, bbox_inches="tight")
+
+        pdf_path = self.results_dir / "ensemble_disagreement_vs_error.pdf"
+        fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
         plt.close(fig)
 
     # ------------------------------------------------------------------

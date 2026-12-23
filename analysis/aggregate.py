@@ -123,6 +123,7 @@ def _init_cohort_dict() -> dict:
             "any_transition_f1": [],
             "forward_progression_f1": [],
             "forward_direction_acc": [],
+            "any_change_direction_acc": [],
             "step_by_state_pair_exact_acc": {pair: [] for pair in STATE_PAIRS},
             "from_bl_by_state_pair_exact_acc": {pair: [] for pair in STATE_PAIRS},
         },
@@ -219,6 +220,19 @@ def _append_cohort_data(target: dict, cdata: dict | None):
             ],
         )
     )
+
+    target["transitions"]["any_change_direction_acc"].append(
+            _get_nested(
+                cdata,
+                [
+                    "transitions",
+                    "from_baseline",
+                    "by_direction_category",
+                    "any_change (delta!=0)",
+                    "direction_accuracy",
+                ],
+            )
+        )
 
     step_pairs = _get_nested(step, ["by_state_pair"], {})
     for pair in STATE_PAIRS:

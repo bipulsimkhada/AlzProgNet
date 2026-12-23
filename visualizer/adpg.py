@@ -1,7 +1,13 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
+from utils import set_pub_style
 
+set_pub_style(
+    {
+        "axes.grid": False
+    }
+)
 
 def adpg_visualizer(
     y_true,

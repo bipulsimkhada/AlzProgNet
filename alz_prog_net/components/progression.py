@@ -192,6 +192,8 @@ class TemporalProgressionBlock(layers.Layer):
 
         self.delta_dropout_rate = delta_dropout
 
+        self.residual_scale_logit = None
+
         self.previous_state_norm = layers.LayerNormalization(
             name="previous_state_norm"
         )
@@ -219,18 +221,19 @@ class TemporalProgressionBlock(layers.Layer):
 
     def build(self, input_shape):
         # convert desired initial scale to sigmoid logit
-        initial_logit = math.log(
-            self.initial_residual_scale
-            / (1.0 - self.initial_residual_scale)
-        )
-        self.residual_scale_logit = self.add_weight(
-            name="residual_scale",
-            shape=(),
-            initializer=keras.initializers.Constant(
-                initial_logit
-            ),
-            trainable=True
-        )
+        if self.initial_residual_scale is not None:
+            initial_logit = math.log(
+                float(self.initial_residual_scale)
+                / (1.0 - self.initial_residual_scale)
+            )
+            self.residual_scale_logit = self.add_weight(
+                name="residual_scale",
+                shape=(),
+                initializer=keras.initializers.Constant(
+                    initial_logit
+                ),
+                trainable=True
+            )
 
         super().build(input_shape)
 
@@ -337,9 +340,12 @@ class TemporalProgressionBlock(layers.Layer):
                 delta
             )
 
-        residual_scale = ops.sigmoid(self.residual_scale_logit)
-        update = residual_scale * gate * delta
-
+        if self.initial_residual_scale is not None:
+            residual_scale = ops.sigmoid(self.residual_scale_logit)
+            update = residual_scale * gate * delta
+        else:
+            residual_scale = None
+            update = gate * delta
         # residual progression
         if self.use_residual:
             state = previous_state + update
@@ -405,7 +411,7 @@ class DiseaseProgressionDecoder(keras.layers.Layer):
         self.use_residual = use_residual
         self.use_interaction = use_interaction
 
-        self.initial_residual_scale = float(initial_residual_scale)
+        self.initial_residual_scale = initial_residual_scale
         self.delta_dropout = float(delta_dropout)
 
         if len(self.hidden_dims) == 0:
